@@ -123,7 +123,7 @@ async function main() {
   if (checkOnly) {
     if (serialized.replace(/\r\n/g, '\n') !== rawOriginal.replace(/\r\n/g, '\n')) {
       throw new Error(
-        'firebase.json redirects are out of sync with source docs metadata. Run: pnpm sync-firebase-docs-redirects',
+        'firebase.json redirects are out of sync with source docs metadata. Run: pnpm sync-firebase-docs-redirects and commit firebase.json',
       );
     }
     console.log(
