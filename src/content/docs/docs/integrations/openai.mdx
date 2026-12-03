@@ -95,6 +95,35 @@ const llmResponse = await ai.generate({
 });
 ```
 
+### Model lifecycle
+
+Models with an announced shutdown date have `stage: 'deprecated'` in their model reference info, for example `openAI.model('gpt-4o').info.stage`. A dated snapshot ID, such as `gpt-5-2025-08-07`, takes the stage and capabilities of its alias. Move to a current model before the shutdown date. Check OpenAI's [deprecations](https://developers.openai.com/api/docs/deprecations) page for the dates.
+
+Models that OpenAI has shut down are not registered. They still resolve by name with generic capabilities, for OpenAI-compatible hosts that still serve them.
+
+### Tools on reasoning models
+
+Some models limit function tools on Chat Completions:
+
+- `gpt-5.4` and later, except the models in the next item, take function tools only at `reasoning_effort: 'none'`. `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano`, and `gpt-5.5` default to `none`. For the other models, set `reasoning_effort: 'none'` when you pass tools.
+- `gpt-6-astra` and `gpt-6.1-sol` do not take function tools on Chat Completions.
+- `gpt-5-search-api` takes no function tools and no media input.
+
+```ts
+const response = await ai.generate({
+  model: openAI.model('gpt-6-sol'),
+  prompt: 'What is the weather in Paris?',
+  tools: [getWeather],
+  config: {
+    reasoning_effort: 'none',
+  },
+});
+```
+
+### Model listing
+
+The Dev UI lists the chat models that OpenAI's `/v1/models` endpoint reports. It hides the IDs that the plugin cannot serve on Chat Completions: moderation, realtime, live, audio, Sora, Responses-only, and legacy completion models, and image models the plugin does not serve. A hidden ID still resolves by name with `openAI.model()`. A fine-tuned model (an `ft:` ID) is classified by its base model, so the suffix you give it does not change its type.
+
 ### Strict structured output
 
 Set `strict: true` to have OpenAI enforce your output schema exactly, through [Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs). It maps to `response_format.json_schema.strict` and requires JSON output with a schema:
@@ -112,30 +141,6 @@ const { output } = await ai.generate({
 ```
 
 OpenAI's strict mode requires `additionalProperties: false` on every object, and Genkit does not add it for you, so apply `.strict()` to every object in the schema. Strict mode also requires every property to be required, and Genkit passes the schema through unchanged, so use `.nullable()` instead of `.optional()` for fields that may have no value. Without a JSON output schema, `strict: true` fails with `INVALID_ARGUMENT`.
-
-### Image Generation Models
-
-The plugin supports image generation models like `gpt-image-2`.
-
-```ts
-import { genkit } from 'genkit';
-import { openAI } from '@genkit-ai/compat-oai/openai';
-
-const ai = genkit({
-  plugins: [openAI()],
-});
-
-// Reference an image generation model
-const gptImage = openAI.model('gpt-image-2');
-
-// Use it to generate an image
-const imageResponse = await ai.generate({
-  model: gptImage,
-  prompt: 'A photorealistic image of a cat programming a computer.',
-});
-
-const imageUrl = imageResponse.media?.url;
-```
 
 ### Text Embedding Models
 
@@ -319,17 +324,35 @@ The plugin also takes `Models map[string]ai.ModelOptions` and `Embedders map[str
 
 The plugin curates capabilities for these chat models. The list is a starting point, not a limit: any other OpenAI chat model resolves on demand under the `openai/` prefix and takes generic multimodal defaults.
 
+- `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-6.1-sol`, `gpt-6.1-terra`
 - `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`
 - `gpt-5.5`, `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano`, `gpt-5.2`, `gpt-5.1`
-- `gpt-5`, `gpt-5-mini`, `gpt-5-nano`
-- `gpt-4.1`, `gpt-4.1-mini`, `gpt-4.1-nano`
+- `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, `gpt-5-search-api`
+- `gpt-4.1`, `gpt-4.1-mini`
 - `gpt-4o`, `gpt-4o-mini`
-- `o3`, `o4-mini`, `o3-mini`, `o1`
-- `gpt-4-turbo`, `gpt-4`, `gpt-3.5-turbo`
+- `o3`
 
-OpenAI has shut down some of these, including `o1`, `o3-mini`, `o4-mini`, `gpt-4.1-nano`, `gpt-4-turbo`, `gpt-4`, and `gpt-3.5-turbo`, and has deprecated others. Check OpenAI's [deprecations](https://developers.openai.com/api/docs/deprecations) page before choosing a model.
+Models that OpenAI has shut down, such as `o4-mini` and `gpt-4`, are not registered. They still resolve by name and take the generic defaults.
 
-Dated snapshots are folded into their model's versions rather than curated separately, so ask for `gpt-4o` and pin the snapshot with the config's `Model` field when you need one.
+A dated snapshot, such as `gpt-4o-2024-11-20`, takes the options and stage of its curated model.
+
+### Deprecated models
+
+Every catalog model with an announced shutdown date is marked deprecated, its dated snapshots included. `Generate` on one logs a warning:
+
+- `gpt-5`, `gpt-5-mini`, `gpt-5-nano`, and `o3` (2026-12-11)
+- `gpt-4.1`, `gpt-4.1-mini`, `gpt-4o`, and `gpt-4o-mini` (2027-01-14)
+- `gpt-5.1` and `gpt-5.4-nano` (2027-04-01)
+
+To turn off the warning for a model, give it a `Models` entry with a stable stage. The entry applies to the exact ID, so a dated snapshot needs its own entry:
+
+```go
+plugin := &openai.OpenAI{Models: map[string]ai.ModelOptions{
+    "gpt-4o": {Stage: ai.ModelStageStable},
+}}
+```
+
+Models outside the catalog, such as `gpt-audio-mini`, are not marked deprecated. Check OpenAI's [deprecations](https://developers.openai.com/api/docs/deprecations) page before choosing a model.
 
 Curated embedders:
 
@@ -337,7 +360,11 @@ Curated embedders:
 - `text-embedding-3-small`, 1536 dimensions
 - `text-embedding-ada-002`, 1536 dimensions
 
-Image, audio, realtime, transcription, and moderation models are not chat models, so the plugin does not curate them.
+### Model listing
+
+The Dev UI lists the chat models that the endpoint reports. The listing leaves out image, speech, transcription, realtime, embedding, moderation, legacy completion, and Responses-only models. `gpt-audio` models stay listed. A fine-tuned model is judged by its base model. An ID that the listing leaves out still resolves by name, and a `Models` entry does not add it back to the listing.
+
+On a proxy or self-hosted server, IDs that do not follow OpenAI's naming are listed, except IDs named after OpenAI's legacy completion models, such as `davinci-coder-7b`. If the endpoint cannot be listed, the plugin logs a warning.
 
 ## Model configuration
 
@@ -397,6 +424,11 @@ resp, err := genkit.Generate(ctx, g,
     ai.WithTools(weatherTool),
 )
 ```
+
+Some models limit function tools on Chat Completions:
+
+- `gpt-5.4` and later, except the models in the next item, call tools only with `ReasoningEffort` set to `none`. `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano`, and `gpt-5.5` default to `none`. The other models default to a higher effort, so a request with tools must set `none` or the API rejects it. Earlier models (`gpt-5`, `gpt-5.1`, `gpt-5.2`, `o3`) take tools at any effort.
+- `gpt-6-astra` and `gpt-6.1-sol` call tools only through the Responses API, and `gpt-5-search-api` takes no tools. Tools on these models fail before the request is sent. `gpt-5-search-api` also advertises no media support, because it ignores image input.
 
 ### Multimodal input
 
@@ -535,6 +567,17 @@ final response = await ai.generate(
   ),
 );
 ```
+
+### Model catalog
+
+A model with an announced shutdown date stays in the catalog with the `deprecated` stage. It leaves the catalog in a plugin release after OpenAI shuts it down. A removed model still resolves by name with the generic defaults, and OpenAI answers for it with a 404.
+
+The listing leaves out models that `GET /models` reports but the plugin cannot serve: Responses-only models such as the `-pro` tiers, realtime, live, and audio chat models, and legacy completion models. `gpt-5-search-api` is listed as a chat model without tools or media input.
+
+Some models limit function tools on Chat Completions:
+
+- `gpt-5.4` and later, except the models in the next item, take function tools only with `reasoningEffort: 'none'`. That effort is the default for `gpt-5.4`, `gpt-5.4-mini`, `gpt-5.4-nano`, and `gpt-5.5`. Set it yourself for the other models. The plugin does not check the effort for you.
+- `gpt-6-astra` and `gpt-6.1-sol` take tools only on the Responses API, which this plugin does not use, so they advertise no tools.
 
 ### Tool Calling
 
@@ -740,7 +783,7 @@ async def summarize_ticket(ticket_body: str) -> str:
 
 `OpenAIConfig` uses Genkit's standard `max_output_tokens` and `stop_sequences` names:
 
-- **`max_output_tokens`** goes out as `max_completion_tokens` for reasoning model IDs (`gpt-5*`, `gpt-6*`, `o1`, `o3`, `o4`) or when `reasoning_effort` is set, and as `max_tokens` otherwise.
+- **`max_output_tokens`** goes out as `max_completion_tokens` for reasoning model IDs (`gpt-5*`, `gpt-6*`, `o1`, `o3`, `o4`) and `chat-latest`, or when `reasoning_effort` is set, and as `max_tokens` otherwise.
 - **`stop_sequences`** goes out as `stop`.
 
 Unknown top-level keys raise, including OpenAI's raw `max_tokens`, `max_completion_tokens`, `stop`, and `user`, so a typo like `temprature` fails by name before the request is sent. For end-user abuse monitoring, set `safety_identifier`.
@@ -825,6 +868,19 @@ async def get_weather_flow(location: str) -> str:
     return response.text
 ```
 
+On Chat Completions, some reasoning models, such as `gpt-6-sol`, accept function tools only with `reasoning_effort='none'` and do not default to it. Set it when you pass tools:
+
+```python
+response = await ai.generate(
+    model=OpenAI.gpt('gpt-6-sol'),
+    prompt='What is the weather in Paris?',
+    tools=[get_weather_tool],
+    config={'reasoning_effort': 'none'},
+)
+```
+
+`gpt-6-astra`, `gpt-6.1-sol`, and `gpt-5-search-api` declare no tool support.
+
 ### Streaming
 
 ```python
@@ -849,13 +905,17 @@ Image, speech, and transcription models take string refs: `OpenAI.gpt()` accepts
 
 ```python
 response = await ai.generate(
-    model='openai/gpt-image-1',
+    model='openai/gpt-image-2.5-flare',
     prompt='A watercolor illustration of a farmers market at dawn.',
     config={'size': '1536x1024', 'quality': 'medium'},
 )
 print(response.media[0].url[:30])
 # => data:image/png;base64,iVBORw0K
 ```
+
+GPT Image models take `quality` values `low`, `medium`, `high`, and `auto`. The `gpt-image-2.5` and `gpt-image-2.6` models also take `xhigh` and `max`. On `gpt-image-2` and older GPT Image models, `xhigh` and `max` fail before the request is sent: the response comes back with `response.error.status` set to `INVALID_ARGUMENT`. To send one anyway, pass it as `extra={'quality': 'xhigh'}`.
+
+`gpt-image-2`, `gpt-image-1.5`, `gpt-image-1-mini`, and `chatgpt-image-latest` are deprecated. `dall-e-3` and `gpt-image-1` are not in the catalog.
 
 ### Speech generation (text-to-speech)
 
@@ -871,6 +931,8 @@ print(response.media[0].content_type)
 
 `voice` defaults to `alloy`. Set `response_format` to `wav`, `opus`, `aac`, `flac`, or `pcm` for formats other than MP3.
 
+OpenAI has deprecated its text-to-speech models, `tts-1`, `tts-1-hd`, and `gpt-4o-mini-tts`, and shuts them down on January 6, 2027.
+
 ### Transcription (speech-to-text)
 
 Send the audio as a base64 `data:` URI; the plugin does not download remote URLs.
@@ -884,12 +946,20 @@ from genkit import Part
 audio_b64 = base64.b64encode(Path('voicemail.mp3').read_bytes()).decode()
 
 response = await ai.generate(
-    model='openai/gpt-4o-transcribe',
+    model='openai/gpt-transcribe',
     prompt=[Part.from_media(f'data:audio/mpeg;base64,{audio_b64}', content_type='audio/mpeg')],
 )
 print(response.text)
 # => Hi, this is Dana calling about my reservation for Friday.
 ```
+
+`gpt-transcribe` returns text only. `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`, and `whisper-1` are deprecated and shut down on February 26, 2027.
+
+### Model discovery
+
+The Dev UI lists the host's `/v1/models` IDs, minus the IDs the plugin cannot serve on that host. On every host it hides OpenAI's realtime, live, moderation, Sora, and legacy completion IDs. Custom IDs such as `my-realtime-llama` stay listed. On `api.openai.com` and its regional hosts it also hides Responses-only, codex, `-pro`, DALL-E, `gpt-image-1`, and `-audio` IDs. A hidden ID still resolves by name.
+
+Models that OpenAI has shut down are not registered at startup. They resolve by name with generic capabilities, for OpenAI-compatible hosts that still serve them. A dated snapshot, such as `gpt-5-2025-08-07`, takes the capabilities and stage of its alias, except native constrained output. A fine-tuned model (an `ft:` ID) is classified by its base model.
 
 ## Advanced usage
 
