@@ -12,7 +12,7 @@ Read `DOCUMENTATION-GUIDANCE.md` before authoring or restructuring documentation
 
 - Use `pnpm` only (never `npm` or `yarn`).
 - Format touched `.mdx` files with `pnpm exec tsx src/scripts/format-docs.ts <mdx-files>` and `pnpm format:casing <mdx-files>` (both apply only to `.mdx` files).
-- Run `pnpm exec prettier --write <files>` on touched `.mdx` and `src/sidebar.ts` files.
+- Run `pnpm exec prettier --write <mdx-files>` on touched `.mdx` files only (do not run Prettier on `src/sidebar.ts`, which uses double quotes).
 - Verify changes with `pnpm build` (generates language pages, checks `firebase.json` redirects, builds bundles and `llms*.txt`, and runs `astro build`).
 
 ## Commit & PR Titles
