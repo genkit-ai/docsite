@@ -154,7 +154,7 @@ const response = await ai.generate({
 });
 ```
 
-### Structured Output
+### Structured output
 
 ```typescript
 import { z } from 'genkit';
@@ -174,28 +174,52 @@ const response = await ai.generate({
 console.log(response.output);
 ```
 
-#### Schema Limitations
+By default, constrained JSON output passes your JSON Schema untouched to the Gemini API:
 
-The Gemini API relies on a specific subset of the OpenAPI 3.0 standard. When defining Zod schemas for structured output, keep the following limitations in mind:
+- On `generateContent` models, the schema is sent in `generationConfig.responseJsonSchema`.
+- On [Interactions API](#interactions-api) models (newer Gemini models and `-latest` aliases), the schema is sent in `response_format.schema` with `mime_type: 'application/json'`.
 
-**Supported Features**
+Sending raw JSON Schema preserves standard JSON Schema keywords such as `$ref`, `anyOf`, `additionalProperties`, nullable `type` arrays (for example, `['string', 'null']`), and validation constraints.
 
-- **Objects & Arrays**: Standard object properties and array items.
-- **Enums**: Fully supported (`z.enum`).
-- **Nullable**: Supported via `z.nullable()` (mapped to `nullable: true`).
+#### Using `legacyResponseSchema`
 
-**Critical Limitations**
+Some deeply nested schemas, union types, or nullable wrappers can exceed the Gemini API's nesting depth or complexity limits when sent as raw JSON Schema (returning a `400 Bad Request` error), or may behave differently on older models. To opt into the older schema handling, set `legacyResponseSchema: true` when configuring the plugin:
 
-- **Unions (`z.union`)**: Complex unions are often problematic. The API has specific handling for `anyOf` but may reject ambiguous or complex `oneOf` structures. Prefer using a single object with optional fields or distinct tool definitions over complex unions.
-- **Validation Keywords**: Keywords like `pattern`, `minLength`, `maxLength`, `minItems`, and `maxItems` are **not supported** by the Gemini API's constrained decoding. Including them may result in `400 InvalidArgument` errors or them being ignored.
+```typescript
+import { genkit } from 'genkit';
+import { googleAI } from '@genkit-ai/google-genai';
+
+const ai = genkit({
+  plugins: [
+    googleAI({
+      legacyResponseSchema: true,
+    }),
+  ],
+});
+```
+
+When `legacyResponseSchema: true` is enabled:
+
+- Genkit recursively cleans the output schema before sending it: it removes `$schema` and `additionalProperties`, and collapses nullable `type` arrays (such as `['string', 'null']`) to the first non-null type.
+- On `generateContent` models, the cleaned schema is sent in `generationConfig.responseSchema` (Gemini's older OpenAPI 3.0 subset) instead of `generationConfig.responseJsonSchema`.
+- On [Interactions API](#interactions-api) models, the cleaned schema is sent in `response_format.schema`.
+
+Note that Deep Research models always clean output schemas regardless of `legacyResponseSchema`.
+
+#### Schema limitations
+
+Keep the following constraints in mind when defining Zod schemas for structured output:
+
+- **Complexity and nesting depth**: Deeply nested schemas, large unions, or schemas with many properties can hit Gemini's constrained decoding complexity or nesting depth limits (`400 Bad Request`).
 - **Recursion**: Recursive schemas are generally not supported.
-- **Complexity**: Deeply nested schemas or schemas with hundreds of properties may trigger complexity limits.
+- **Unions (`z.union`)**: Complex or ambiguous unions can be rejected or add nesting depth. Prefer a single object with optional fields or separate tool definitions where possible.
+- **Legacy `responseSchema` mode**: When `legacyResponseSchema: true` is set, `$schema` and `additionalProperties` are stripped, nullable `type` arrays are collapsed, and OpenAPI 3.0 `responseSchema` restrictions apply (validation keywords such as `pattern`, `minLength`, `maxLength`, `minItems`, and `maxItems` are not supported and may be ignored or cause `400` errors).
 
-**Best Practices**
+**Best practices**
 
 - Keep schemas simple and flat where possible.
-- Use property descriptions (`.describe()`) to guide the model instead of complex validation rules (e.g., "String must be an email" instead of a regex pattern).
-- If you need strict validation (e.g., regex), perform it in your application code _after_ receiving the structured response.
+- Use property descriptions (`.describe()`) to guide the model instead of complex validation rules (for example, `"String must be an email"` instead of a regex pattern).
+- Perform strict validation (such as complex regular expressions) in your application code _after_ receiving the structured response.
 
 ### Thinking and Reasoning
 
@@ -2090,6 +2114,19 @@ if dish is None:
 print(dish.name, dish.price_cents)
 # => Smoked Beet Tartine 1450
 ```
+
+By default, constrained JSON output sends the generated JSON Schema verbatim as `responseJsonSchema`, preserving keywords such as `anyOf`, `$ref`, `additionalProperties`, and numeric bounds.
+
+To convert JSON output schemas to Gemini's older OpenAPI-style `responseSchema` field instead, initialize the plugin with `legacy_response_schema=True`:
+
+```python
+ai = Genkit(
+    plugins=[GoogleAI(legacy_response_schema=True)],
+    model=GoogleAI.gemini('gemini-flash-latest'),
+)
+```
+
+With `legacy_response_schema=True`, keywords that `responseSchema` does not map (such as `pattern`, `minLength`, and `additionalProperties`) are omitted, and schemas that cannot be converted raise `INVALID_ARGUMENT`. Constrained enum output always uses `text/x.enum` with a converted `responseSchema`.
 
 ### Thinking and reasoning
 
