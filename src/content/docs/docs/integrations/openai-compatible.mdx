@@ -136,6 +136,7 @@ Every plugin below lives under `github.com/firebase/genkit/go/plugins/compat_oai
 - [`dashscope`](/docs/integrations/dashscope): Alibaba Cloud's Qwen models through DashScope's compatible mode.
 - [`deepseek`](/docs/integrations/deepseek): DeepSeek's chat and reasoning models.
 - [`kimi`](/docs/integrations/kimi): Moonshot AI's Kimi models.
+- [`mistral`](/docs/integrations/mistral): Mistral AI's chat and embedding models.
 - [`openrouter`](/docs/integrations/openrouter): the OpenRouter gateway, which fronts models from many vendors and adds routing, fallback, and reasoning controls.
 - [`xai`](/docs/integrations/xai): xAI's Grok models.
 - [`zai`](/docs/integrations/zai): Z.ai's GLM models.
@@ -151,6 +152,7 @@ Credentials never cross providers. The OpenAI SDK reads `OPENAI_API_KEY`, `OPENA
 | `dashscope.DashScope`   | `dashscope/`    | `DASHSCOPE_API_KEY`                     | `DASHSCOPE_BASE_URL`                      | `*dashscope.ChatConfig`           |
 | `deepseek.DeepSeek`     | `deepseek/`     | `DEEPSEEK_API_KEY`                      | `DEEPSEEK_BASE_URL`                       | `*deepseek.ChatConfig`            |
 | `kimi.Kimi`             | `kimi/`         | `KIMI_API_KEY`, then `MOONSHOT_API_KEY` | `KIMI_BASE_URL`, then `MOONSHOT_BASE_URL` | `*kimi.ChatConfig`                |
+| `mistral.Mistral`       | `mistral/`      | `MISTRAL_API_KEY`                       | `MISTRAL_BASE_URL`                        | `*mistral.ChatConfig`             |
 | `openrouter.OpenRouter` | `openrouter/`   | `OPENROUTER_API_KEY`                    | `OPENROUTER_BASE_URL`                     | `*openrouter.ChatConfig`          |
 | `xai.XAI`               | `xai/`          | `XAI_API_KEY`                           | `XAI_BASE_URL`                            | `*xai.ChatConfig`                 |
 | `zai.ZAI`               | `zai/`          | `ZAI_API_KEY`                           | `ZAI_BASE_URL`                            | `*zai.ChatConfig`                 |
@@ -238,7 +240,7 @@ Each plugin also declares which types its provider's chat completions read, and 
 | Plugin | Media it sends |
 | --- | --- |
 | `openai` | images, audio, and PDF |
-| `anthropic`, `dashscope`, `kimi`, `xai` | images only |
+| `anthropic`, `dashscope`, `kimi`, `mistral`, `xai` | images only |
 | `deepseek`, `openrouter`, `zai` | every type; the provider decides |
 
 ```go
@@ -260,9 +262,7 @@ resp, err := genkit.Generate(ctx, g,
 
 Every plugin in the family fills in three response fields that are easy to miss.
 
-**Reasoning.** Providers send reasoning text under two non-standard fields: `reasoning_content` (DeepSeek, Kimi) and `reasoning` (OpenRouter's normalized field). Both are read, in that order, and the first non-empty one becomes a single Genkit reasoning part. A response carrying both is read once, not concatenated. A field that is present but empty still becomes an empty reasoning part, while a missing or `null` field makes none. Reach it with `resp.Reasoning()`.
-
-A model message that carries a reasoning part, even an empty one, sends it back as `reasoning_content` when the history is replayed, so pass `resp.History()` or the message itself to the next request. DeepSeek in thinking mode needs it: a tool call whose ID DeepSeek did not issue, for example one your app rewrote, is rejected without it.
+**Reasoning.** Providers that expose reasoning (DeepSeek, Kimi, OpenRouter, Mistral) return it as Genkit reasoning parts, readable through `resp.Reasoning()`. Pass `resp.History()` or the message itself to the next request so reasoning replays across multi-turn conversations and tool loops.
 
 **Cost.** A gateway that prices the request reports it as `resp.Usage.Custom["cost"]`, in whatever currency the gateway bills in. Presence of the key decides, not its value: a free-tier request is priced at an explicit zero, which is an answer. Read it with the two-value map form rather than testing for a value above zero. Provider endpoints that do not price requests leave the key absent.
 
@@ -296,13 +296,15 @@ if _, err := genkit.Generate(ctx, g, ai.WithStreaming(onChunk)); err != nil {
 
 ## Custom provider
 
-For a service with no dedicated plugin, register `compat_oai.OpenAICompatible` itself. Give it a `Provider` name, which becomes both the plugin's name and the prefix its model IDs carry, plus `APIKey`, `BaseURL`, and any `Opts` the client needs. Four optional fields describe how the service differs from OpenAI:
+For a service with no dedicated plugin, register `compat_oai.OpenAICompatible` itself. Give it a `Provider` name, which becomes both the plugin's name and the prefix its model IDs carry, plus `APIKey`, `BaseURL`, and any `Opts` the client needs. Six optional fields describe how the service differs from OpenAI:
 
 | Field | Type | Use |
 | --- | --- | --- |
 | `ListModels` | `func(ctx context.Context, client *openai.Client) ([]string, error)` | Lists every model the service serves, when its models endpoint does not speak OpenAI's pagination. |
 | `MediaTypes` | `[]string` | The media types its chat completions read, exact (`"application/pdf"`) or a wildcard (`"image/*"`). A part of any other type fails before the request is sent. Empty sends every type. |
 | `SeparateReasoningTokens` | `bool` | The service counts `reasoning_tokens` apart from `completion_tokens`, as xAI does, rather than inside them, as OpenAI does. Left false, each response is read by its `total_tokens`. |
+| `OmitStreamOptions` | `bool` | Leaves `stream_options` off streaming requests for closed-schema providers such as Mistral that reject the field and report usage unasked. |
+| `SendReasoningAsThinkingChunks` | `bool` | Sends a turn's reasoning back as leading `thinking` content chunks rather than `reasoning_content`, tagging replies with `metadata["reasoningSource"]` and replaying only tagged parts. |
 | `ClassifyError` | `func(err *openai.Error) status.Name` | Names the status of an error the service sends with a misleading HTTP code, such as an unknown model answered with 400. Return `""` to keep the status the HTTP code gives. |
 
 The base plugin knows nothing about the service it points at, so it ships no typed config and no `ModelRef` helper. Models take the OpenAI SDK's own `openai.ChatCompletionNewParams` as their config, and you name them with `ai.NewModelRef` under the provider prefix; the advertised schema is the SDK's minus the fields Genkit builds from the request, which are rejected by name rather than silently dropped.

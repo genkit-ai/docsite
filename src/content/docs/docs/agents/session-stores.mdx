@@ -315,7 +315,7 @@ class MyDatabaseSessionStore implements SessionStore {
 - **PostgreSQL store** for production apps that already run PostgreSQL, such as Cloud SQL, and want several server instances to share sessions.
 - **Custom store** for production web apps that need a different database, cloud storage, centralized authorization, retention policies, or tenant-aware persistence that the built-in stores do not cover.
 
-Most applications only pass a store to `aix.WithSessionStore(store)`. The agent runtime calls the store when it creates a snapshot, resumes with `aix.WithSessionID` or `aix.WithSnapshotID`, serves `Agent.GetSnapshot`, `Agent.GetLatestSnapshot`, and `Agent.WaitForSnapshot`, starts detached work, or aborts an in-flight turn with `Agent.Abort`.
+Most applications only pass a store to `aix.WithSessionStore(store)`. The agent runtime calls the store when it creates a snapshot, resumes with `aix.WithSessionID` or `aix.WithSnapshotID`, serves `Agent.GetSnapshot`, `Agent.GetLatestSnapshot`, and `Agent.WaitForSnapshot`, starts detached work, aborts an in-flight turn with `Agent.Abort`, or removes a session with `Agent.DeleteSession`.
 
 ## The snapshot record
 
@@ -350,7 +350,7 @@ Full field documentation is on [pkg.go.dev](https://pkg.go.dev/github.com/fireba
 
 ## Use an in-memory store
 
-`localstore.NewInMemorySessionStore` keeps snapshots in process memory. It is fast, requires no setup, and implements `aix.SnapshotSubscriber` and `aix.SnapshotMetadataReader`, which makes it useful for testing background execution and abort behavior locally.
+`localstore.NewInMemorySessionStore` keeps snapshots in process memory. It is fast, requires no setup, and implements `aix.SnapshotSubscriber`, `aix.SnapshotMetadataReader`, and `aix.SessionDeleter`, which makes it useful for testing background execution, abort, and deletion locally.
 
 ```go
 import (
@@ -413,7 +413,7 @@ Use `WithSnapshotPathPrefix` to scope reads and writes to a subdirectory. Return
 
 Use `WithPollInterval` to control how often the file store checks for status changes written by another process or store instance sharing the same directory. The default is one second. A value less than or equal to zero disables cross-process polling, so subscriptions observe only changes written through the same store instance.
 
-The file store is safe for concurrent use inside one process, writes snapshots atomically with temporary files and rename, and implements `aix.SnapshotSubscriber` and `aix.SnapshotMetadataReader`. It is still a local filesystem store, so use the Firestore or PostgreSQL store when many app instances need to coordinate durable sessions.
+The file store is safe for concurrent use inside one process, writes snapshots atomically with temporary files and rename, and implements `aix.SnapshotSubscriber`, `aix.SnapshotMetadataReader`, and `aix.SessionDeleter`. It is still a local filesystem store, so use the Firestore or PostgreSQL store when many app instances need to coordinate durable sessions.
 
 ## Scope a store by tenant
 
@@ -523,7 +523,7 @@ All options are optional:
 
 The store picks up Application Default Credentials and the `FIRESTORE_EMULATOR_HOST` environment variable through the Firebase plugin, so the same code runs against the Firestore emulator for local testing.
 
-Because it implements `aix.SnapshotSubscriber` over Firestore's native real-time listeners, a status change such as an abort committed by one process is observed by the process running the detached turn even across instances, without polling. It also implements `aix.SnapshotMetadataReader`, so a read with `aix.WithMetadataOnly()` costs one document read where a full read reconstructs the state from its checkpoint shards and diff chain. The store does not prune snapshots, so plan retention for long-running or artifact-heavy conversations as described in [Production guidance](#production-guidance).
+Because it implements `aix.SnapshotSubscriber` over Firestore's native real-time listeners, a status change such as an abort committed by one process is observed by the process running the detached turn even across instances, without polling. It also implements `aix.SnapshotMetadataReader`, so a read with `aix.WithMetadataOnly()` costs one document read where a full read reconstructs the state from its checkpoint shards and diff chain, and `aix.SessionDeleter` for `Agent.DeleteSession`. The store does not prune snapshots automatically, so plan retention for long-running or artifact-heavy conversations as described in [Production guidance](#production-guidance).
 
 ## Use a PostgreSQL store
 
@@ -586,7 +586,7 @@ All options are optional, and a later option of the same kind replaces an earlie
 
 The store creates its table and indexes when the table does not exist, which needs the `CREATE` privilege on the schema. Where the schema is managed elsewhere, construct the store once with a role that has it; from then on the store needs only `SELECT`, `INSERT`, and `UPDATE` on the table.
 
-The store implements `aix.SnapshotSubscriber` over `LISTEN`/`NOTIFY`, so an abort committed by one process reaches the process running the detached turn at once. It holds one connection for this while it has subscribers. It also implements `aix.SnapshotMetadataReader`. State and patches are stored as `json`, not `jsonb`, which keeps the exact text and accepts the NUL character that tool output can carry. A save that changes the state of a row another row stores a diff against fails with `FAILED_PRECONDITION` instead of corrupting it. Like the Firestore store, it does not prune snapshots.
+The store implements `aix.SnapshotSubscriber` over `LISTEN`/`NOTIFY`, so an abort committed by one process reaches the process running the detached turn at once. It holds one connection for this while it has subscribers. It also implements `aix.SnapshotMetadataReader`; `aix.SessionDeleter` is not yet implemented on the PostgreSQL store. State and patches are stored as `json`, not `jsonb`, which keeps the exact text and accepts the NUL character that tool output can carry. A save that changes the state of a row another row stores a diff against fails with `FAILED_PRECONDITION` instead of corrupting it. Like the Firestore store, it does not prune snapshots.
 
 The [basic-agents-server](https://github.com/genkit-ai/genkit/tree/main/go/samples/basic-agents-server) sample runs on this store with `-store=postgres`, reading the connection string from `DATABASE_URL`.
 
@@ -645,6 +645,16 @@ type SnapshotMetadataReader[State any] interface {
 
 They serve reads made with `aix.WithMetadataOnly()`, which the runtime uses wherever it only needs to know where a row stands: waiting on a snapshot, deciding whether a background task can be continued. Return the row with `State` nil. Without the interface the runtime reads in full and drops the state, so the capability is a cost saving rather than a requirement.
 
+To support `Agent.DeleteSession`, also implement `aix.SessionDeleter`:
+
+```go
+type SessionDeleter interface {
+	DeleteSession(ctx context.Context, sessionID string) (bool, error)
+}
+```
+
+`DeleteSession` removes every snapshot of `sessionID` (plus any companion shards or pointers) and reports whether anything was removed; deleting an absent session returns `false, nil`. Afterward, `SaveSnapshot` must reject with `aix.ErrSessionDeleted` any write that rewrites a deleted snapshot or names one as its `ParentID`, even after a fresh root snapshot reuses the same session ID, while accepting a fresh root snapshot with no parent. Notify active `SnapshotSubscriber` watchers of removed snapshots with `aix.SnapshotStatusAborted` before closing their channels so detached runs stop.
+
 ### Test a store with the conformance suite
 
 `sessionstoretest.Run`, in `github.com/firebase/genkit/go/ai/exp/sessionstoretest`, checks a store against the contract the runtime relies on. The in-memory, file, Firestore, and PostgreSQL stores all run it. Call it from a test in your store's package, with a function that returns a fresh, empty store:
@@ -674,7 +684,7 @@ func TestConformance(t *testing.T) {
 }
 ```
 
-The suite runs grouped subtests: `Save`, `Lifecycle`, `Chains`, `Latest`, `Metadata`, `Subscriber`, `SecondInstance`, and `Scopes`. It checks `aix.SnapshotSubscriber` and `aix.SnapshotMetadataReader` when the store implements them, and each `Options` hook turns on its group. A group whose capability or hook is missing is skipped with the reason, and a nil `*Options` runs the single-store checks only. Spell out the `State` type argument on the `Options` literal, since Go does not infer type parameters from struct fields. The test data lives in messages, artifacts, and usage, and the custom state stays at its zero value, so any `State` type works.
+The suite runs grouped subtests: `Save`, `Lifecycle`, `Chains`, `Latest`, `Metadata`, `Subscriber`, `Delete`, `SecondInstance`, and `Scopes`. It checks `aix.SnapshotSubscriber`, `aix.SnapshotMetadataReader`, and `aix.SessionDeleter` when the store implements them, and each `Options` hook turns on its group. A group whose capability or hook is missing is skipped with the reason, and a nil `*Options` runs the single-store checks only. Spell out the `State` type argument on the `Options` literal, since Go does not infer type parameters from struct fields. The test data lives in messages, artifacts, and usage, and the custom state stays at its zero value, so any `State` type works.
 
 ## Production guidance
 

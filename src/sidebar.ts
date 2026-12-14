@@ -231,6 +231,7 @@ const DOCS_SIDEBAR = [
       { label: "Kimi", slug: "docs/integrations/kimi" },
       { label: "Z.ai", slug: "docs/integrations/zai" },
       { label: "DashScope (Qwen)", slug: "docs/integrations/dashscope" },
+      { label: "Mistral", slug: "docs/integrations/mistral" },
       { label: "Ollama", slug: "docs/integrations/ollama" },
       {
         label: "Decision models (System One)",

@@ -1,6 +1,6 @@
 ---
 title: Decision models (System One)
-description: Use System One decision models such as TypeSafe's jev, Liquid AI's d1, and Cloudflare's Clef for fast, calibrated routing, classification, scoring, and guardrail decisions in Genkit Go.
+description: Use System One decision models such as Google's Gemini Decision 1, TypeSafe's jev, Liquid AI's d1, and Cloudflare's Clef for fast, calibrated routing, classification, scoring, and guardrail decisions in Genkit Go.
 supportedLanguages:
   - go
 ---
@@ -10,7 +10,8 @@ import Lang from '../../../../components/Lang.astro';
 <Lang lang="go">
 
 The `systemonex` plugin serves decision models: models that speak System One, the protocol behind
-TypeSafe AI's jev, Liquid AI's d1, and Cloudflare's Clef. A decision model does not generate text.
+TypeSafe AI's jev, Liquid AI's d1, Cloudflare's Clef, and Google's Gemini Decision 1. A decision
+model does not generate text.
 It evaluates a state, such as a support ticket or a user message, against typed questions and
 returns one answer per question with calibrated probabilities, in a few hundred milliseconds.
 
@@ -127,6 +128,7 @@ model ID, so a model that a server adds later works without a Genkit release.
 
 | Constructor | Example models | Credentials | Media |
 | --- | --- | --- | --- |
+| `systemonex.GoogleAI()` | `googleai-decisions/gemini-decision-1` | `GEMINI_API_KEY`, then `GOOGLE_API_KEY` (`GOOGLE_GEMINI_BASE_URL` overrides the URL) | Images, audio, video, and PDFs, inline or by HTTPS URL |
 | `systemonex.TypeSafe()` | `typesafe/jev-1.13.0`, `typesafe/jev-latest` | `TYPESAFE_API_KEY` (`TYPESAFE_BASE_URL` overrides the URL) | Text only |
 | `systemonex.OpenRouter()` | `openrouter-decisions/liquid/d1`, `openrouter-decisions/cloudflare/clef`, `openrouter-decisions/typesafe/jev-1.13`, `openrouter-decisions/~typesafe/jev-latest` | `OPENROUTER_API_KEY` | Text only |
 | `systemonex.WorkersAI(accountID)` | `cloudflare-decisions/@cf/cloudflare/clef`, `cloudflare-decisions/@cf/cloudflare/clef-flash`, `cloudflare-decisions/@cf/cloudflare/clef-omni`, `cloudflare-decisions/typesafe/jev` | `CLOUDFLARE_API_TOKEN`, and `CLOUDFLARE_ACCOUNT_ID` when `accountID` is empty | Images on Clef models; audio and video on Clef-omni |
@@ -143,6 +145,7 @@ ollama := systemonex.Ollama()
 ollama.BaseURL = "http://gpu-box:11434" // when Ollama is not on localhost
 
 g := genkit.Init(ctx, genkit.WithPlugins(
+	systemonex.GoogleAI(),    // googleai-decisions/gemini-decision-1
 	ts,                       // typesafe/jev-1.13.0
 	systemonex.OpenRouter(),  // openrouter-decisions/liquid/d1
 	systemonex.WorkersAI(""), // cloudflare-decisions/@cf/cloudflare/clef
@@ -152,6 +155,16 @@ g := genkit.Init(ctx, genkit.WithPlugins(
 
 Some notes for each server:
 
+- **Google AI (Gemini Decisions API)** serves Gemini Decision 1 on the Gemini API (Vertex AI does
+  not serve Decisions yet). The plugin is named `googleai-decisions` so it can run next to the
+  [Google Generative AI](/docs/integrations/google-genai/) plugin, which owns `googleai`. It reads
+  images, audio, video, and PDFs inline or by HTTPS URL (such as a Files API URI; `gs://` URLs are
+  refused), accepts `Config.MediaResolution` (`low`, `medium`, `high`, or image-only `ultra_high`),
+  reports `Noul.Confidence`, returns `ai.FinishReasonBlocked` on safety blocks, and reports
+  per-modality input tokens in `resp.Usage.Custom` (`inputTextTokens`, `inputImageTokens`, and the
+  like). `Config.Extra` is not supported, and choice options are sent in key order. The
+  [`basic-decisions` sample](https://github.com/genkit-ai/genkit/tree/main/go/samples/basic-decisions)
+  runs on `googleai-decisions/gemini-decision-1` by default.
 - **TypeSafe** serves jev by version and as `jev-latest`, which follows each release.
 - **OpenRouter** names models by OpenRouter's IDs. An alias that follows the latest release starts
   with a tilde, as in `~typesafe/jev-latest`. The plugin is named `openrouter-decisions` so it can
@@ -223,8 +236,8 @@ Each field of a decision type is one question. Its type is the kind of question,
 | --- | --- | --- |
 | `systemonex.Choice[T]` | Pick one of the options in `T.Criteria()` | `Choice`, `Probabilities` per option, `Confidence` |
 | `systemonex.Score[L]` | Rate the state on the levels in `L.Levels()` | `Score` (the expected level, fractional), `Probabilities`, `Confidence`, `Legend` |
-| `systemonex.Noul` | Is this true? | `Probability`, where a value near 0.5 means the model could not tell |
-| `systemonex.NoulOf[C]` | Is this true, where `C.Criteria()` says what yes and no mean | `Probability` |
+| `systemonex.Noul` | Is this true? | `Probability`, where a value near 0.5 means the model could not tell; `Confidence` when the server sends one, as the Gemini API does |
+| `systemonex.NoulOf[C]` | Is this true, where `C.Criteria()` says what yes and no mean | `Probability`, `Confidence` |
 
 The options of a choice, the levels of a score, and the meaning of yes and no belong to types, so
 every decision that asks the same question reuses them:
@@ -402,9 +415,12 @@ The state is a support ticket; accountTier is the customer's plan.
 
 - `StateJSON` parses each text part of the state as JSON, so rendered JSON becomes an object state.
   Text that is not JSON is an error.
+- `MediaResolution` sets how closely the Gemini Decisions API reads images and video: `low`,
+  `medium`, `high`, or `ultra_high` (images only; video stays at the API default). Other servers
+  refuse it before sending a request.
 - `Extra` merges fields that the plugin does not model into the request body, such as a gateway's
   `session_id`. It cannot replace a field that the request builds itself, such as the model, the
-  state, or the questions.
+  state, or the questions, and `GoogleAI()` does not support it.
 
 Pass it with `ai.WithConfig`. Where a model reference with a config is needed, such as in a
 fallback list, the plugin's `ModelRef` method builds one: `ts.ModelRef("jev-1.13.0", &cfg)` on the
@@ -443,21 +459,25 @@ fmt.Println("cost:", resp.Usage.Custom["cost"]) // gateways that report a cost
 
 Media parts become the request's images, audio, and videos. The text of the same messages stays
 the state. Media goes out as a base64 data URL. A part given as an HTTP URL is refused rather than
-fetched, so download the media and pass it as a data URL.
+fetched, so download the media and pass it as a data URL. The Gemini API (`systemonex.GoogleAI()`)
+is the exception: it also reads PDFs, accepts HTTPS URLs that the API fetches itself (with an
+explicit content type; `gs://` URLs are refused), and sends media as content blocks.
 
 ```go
-damage, _, err := genkit.GenerateData[Damage](ctx, g,
-	ai.WithModelName("cloudflare-decisions/@cf/cloudflare/clef"),
+invoice, _, err := genkit.GenerateData[Invoice](ctx, g,
+	ai.WithModelName("googleai-decisions/gemini-decision-1"),
+	ai.WithConfig(&systemonex.Config{MediaResolution: "low"}),
 	ai.WithMessages(ai.NewUserMessage(
-		ai.NewTextPart("Customer's note: arrived like this."),
-		ai.NewMediaPart("image/jpeg", photoDataURL))))
+		ai.NewTextPart("An invoice from a supplier."),
+		ai.NewMediaPart("application/pdf", pdfDataURL),
+		ai.NewMediaPart("image/png", "https://example.com/stamp.png"))))
 ```
 
 A server that does not know a media field can drop it and answer without the media. To prevent
 that silent wrong answer, a plugin refuses each kind of media before the request is sent, unless
 its `Images`, `Audio`, or `Video` field is `systemonex.MediaSupported`. With `MediaSupported`, the
 server refuses the media for a model that cannot read it. `WorkersAI()` and `Ollama()` set
-`Images`, and Clef-omni on Workers AI also reads audio and video.
+`Images`, Clef-omni on Workers AI also reads audio and video, and `GoogleAI()` sets all three.
 
 A `ModelSpec` in `Models` overrides the plugin's setting for one model, kind by kind. Its zero
 value, `MediaDefault`, keeps the plugin's setting.
