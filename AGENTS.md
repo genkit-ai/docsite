@@ -5,8 +5,8 @@ Read `DOCUMENTATION-GUIDANCE.md` before authoring or restructuring documentation
 ## Authoring Docs
 
 - Author unified source docs in `src/content/docs/docs/**/*.mdx` using `supportedLanguages` frontmatter, `<Lang>` blocks for language-specific differences, and neutral `/docs/<slug>/` internal links.
-- Never hand-edit generated, gitignored build artifacts: `src/content/docs/docs/{js,go,dart,python}/`, `public/llms*.txt`, `public/_llms-txt/`, `.astro/`, or `dist/`.
-- When adding, renaming, or changing `supportedLanguages` on a docs page, update `src/sidebar.ts` as needed and run `pnpm sync-firebase-docs-redirects` so `firebase.json` redirects stay in sync.
+- Never hand-edit generated, gitignored build artifacts: `src/content/docs/docs/{js,go,dart,python}/`, `public/docs-bundle-experimental.json`, `public/llms*.txt`, `public/_llms-txt/`, `.astro/`, or `dist/`.
+- When adding, removing, renaming, or changing `supportedLanguages` / `isLanguageAgnostic` on a docs page, update `src/sidebar.ts` as needed and run `pnpm sync-firebase-docs-redirects` so `firebase.json` redirects stay in sync.
 
 ## Package Manager, Formatting & Verification
 
@@ -17,4 +17,4 @@ Read `DOCUMENTATION-GUIDANCE.md` before authoring or restructuring documentation
 
 ## Commit & PR Titles
 
-- Use `docs: <summary>` or `docs(<section>): <summary>`.
+- Use Conventional Commits: `docs: <summary>` or `docs(<scope>): <summary>` for documentation changes (e.g., `docs(dart):`, `docs(mcp):`, `docs(blog):`), and `fix`, `feat`, `chore`, or `ci` for site, script, or workflow changes.
